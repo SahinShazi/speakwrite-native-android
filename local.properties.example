@@ -1,0 +1,4 @@
+# Copy to local.properties and fill locally. Never commit local.properties.
+FIREBASE_API_KEY=YOUR_FIREBASE_WEB_API_KEY
+FIREBASE_RTDB_URL=https://YOUR_PROJECT-default-rtdb.firebaseio.com
+KEYSTORE_PASS=CHOOSE_A_STRONG_LOCAL_SIGNING_PASSWORD

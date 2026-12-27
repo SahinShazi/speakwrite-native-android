@@ -1,0 +1,26 @@
+# Local Firebase/build/signing configuration (never commit)
+local.properties
+firebase.properties
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# Build output / Android tool output
+build/
+build-tmp/
+*.apk
+*.aab
+*.idsig
+*.dex
+*.class
+*.zip
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
