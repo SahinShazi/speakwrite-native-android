@@ -294,15 +294,49 @@ public class Store {
         for (JSONObject o : list) a.put(o);
         lsSet(K_HIST, a.toString());
     }
+    public static final int HIST_KEEP = 100;
+    public static final int VLOG_KEEP = 10;
     private void histPutLocal(JSONObject item) { // caller must hold lock via synchronized methods below
         List<JSONObject> c = histInternal();
         for (int i = 0; i < c.size(); i++) if (c.get(i).optString("id").equals(item.optString("id"))) { c.set(i, item); return; }
         c.add(0, item);
     }
+    /** Retention: keep only the newest HIST_KEEP history items; delete older ones locally and in Firebase. Caller must hold lock. */
+    private List<String> trimHistoryLocked() {
+        List<JSONObject> sorted = new ArrayList<>(histInternal());
+        Collections.sort(sorted, new Comparator<JSONObject>() {
+            public int compare(JSONObject a, JSONObject b) {
+                return Long.compare(b.optLong("createdAt"), a.optLong("createdAt"));
+            }
+        });
+        List<String> excess = new ArrayList<>();
+        if (sorted.size() <= HIST_KEEP) return excess;
+        java.util.Set<String> keep = new java.util.HashSet<>();
+        for (int i = 0; i < HIST_KEEP; i++) keep.add(sorted.get(i).optString("id"));
+        Iterator<JSONObject> it = histInternal().iterator();
+        while (it.hasNext()) {
+            String id = it.next().optString("id");
+            if (!keep.contains(id)) { it.remove(); if (!id.isEmpty()) excess.add(id); }
+        }
+        saveHistList(new ArrayList<>(histInternal()));
+        return excess;
+    }
+    void deleteHistoryCloud(List<String> ids) {
+        if (ids == null) return;
+        for (String id : ids) fbRemove("history/" + id);
+    }
+    /** Enforce the 100-item history cap now (local + Firebase). Safe to call on tab open / sync. */
+    public void trimHistory() {
+        List<String> excess;
+        synchronized (this) { excess = trimHistoryLocked(); }
+        deleteHistoryCloud(excess);
+    }
     public JSONObject dbPut(JSONObject item) { return dbPut(item, false); }
     public JSONObject dbPut(JSONObject item, boolean skipCloud) {
         if (!skipCloud) fbWrite("history/" + item.optString("id"), item);
-        synchronized (this) { histPutLocal(item); saveHistList(new ArrayList<>(histInternal())); }
+        List<String> excess;
+        synchronized (this) { histPutLocal(item); excess = trimHistoryLocked(); saveHistList(new ArrayList<>(histInternal())); }
+        deleteHistoryCloud(excess);
         return item;
     }
     public void dbPutAll(List<JSONObject> items, boolean skipCloud) {
@@ -311,10 +345,13 @@ public class Store {
             if (it == null || it.optString("id").isEmpty()) continue;
             if (!skipCloud) fbWrite("history/" + it.optString("id"), it);
         }
+        List<String> excess;
         synchronized (this) {
             for (JSONObject it : items) if (it != null && !it.optString("id").isEmpty()) histPutLocal(it);
+            excess = trimHistoryLocked();
             saveHistList(new ArrayList<>(histInternal()));
         }
+        deleteHistoryCloud(excess);
     }
     public void dbDelete(String id) { dbDelete(id, false); }
     public void dbDelete(String id, boolean skipCloud) {
@@ -378,23 +415,31 @@ public class Store {
     /** entry: id,duration,text,mode,createdAt ; srcFile may be null. Returns saved entry or null if no audio. */
     public JSONObject voiceLogSave(JSONObject entry, File srcFile) { return voiceLogSave(entry, srcFile, false); }
     public JSONObject voiceLogSave(JSONObject entry, File srcFile, boolean skipCloud) {
-        if (srcFile == null || !srcFile.exists() || srcFile.length() == 0) return null;
+        boolean hasAudio = srcFile != null && srcFile.exists() && srcFile.length() > 0;
+        if (!hasAudio && entry.optString("text").trim().isEmpty()) return null;
         String id = entry.optString("id");
-        String ext = srcFile.getName().contains(".") ? srcFile.getName().substring(srcFile.getName().lastIndexOf('.')) : ".m4a";
-        String fname = id + ext;
-        File dest = new File(vlogDir(), fname);
-        byte[] data = readFile(srcFile);
-        if (data == null) return null;
-        writeFile(dest, data);
-        try { entry.put("audioFile", fname); } catch (JSONException ignored) {}
+        byte[] data = null;
+        if (hasAudio) {
+            String ext = srcFile.getName().contains(".") ? srcFile.getName().substring(srcFile.getName().lastIndexOf('.')) : ".m4a";
+            String fname = id + ext;
+            File dest = new File(vlogDir(), fname);
+            data = readFile(srcFile);
+            if (data == null) return null;
+            writeFile(dest, data);
+            try { entry.put("audioFile", fname); } catch (JSONException ignored) {}
+        } else {
+            // Live dictation has recognized text but no recorded audio file on mobile:
+            // keep a text-only voice-log entry so Recent Voice (last 10) still works.
+            entry.remove("audioFile");
+        }
         List<JSONObject> all = new ArrayList<>();
         all.add(entry);
         for (JSONObject x : voiceLogGetAll()) if (!x.optString("id").equals(id)) all.add(x);
-        // trim to 10 newest
+        // trim to newest VLOG_KEEP (10): delete older audio files locally and nodes in Firebase
         List<JSONObject> trimmed = new ArrayList<>();
         for (int i = 0; i < all.size(); i++) {
             JSONObject x = all.get(i);
-            if (i < 10) trimmed.add(x);
+            if (i < VLOG_KEEP) trimmed.add(x);
             else {
                 String f = x.optString("audioFile");
                 if (!f.isEmpty()) new File(vlogDir(), f).delete();
@@ -408,8 +453,8 @@ public class Store {
                 cloud.put("id", id); cloud.put("duration", entry.optString("duration"));
                 cloud.put("text", entry.optString("text")); cloud.put("mode", entry.optString("mode", "live"));
                 cloud.put("createdAt", entry.optLong("createdAt", System.currentTimeMillis()));
-                cloud.put("audioDataUrl", data.length > 300 * 1024 ? "" :
-                    "data:audio/mp4;base64," + Base64.encodeToString(data, Base64.NO_WRAP));
+                cloud.put("audioDataUrl", (hasAudio && data != null && data.length <= 300 * 1024) ?
+                    "data:audio/mp4;base64," + Base64.encodeToString(data, Base64.NO_WRAP) : "");
                 fbWrite("voiceLogs/" + id, cloud);
             } catch (JSONException ignored) {}
         }

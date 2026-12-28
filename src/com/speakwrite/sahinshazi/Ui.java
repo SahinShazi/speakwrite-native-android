@@ -37,12 +37,12 @@ public class Ui {
             BG = 0xFFF5F5F7; SURFACE = 0xFFFFFFFF; SURFACE2 = 0xFFF4F4F6; FIELD = 0xFFF4F4F6;
             TEXT = 0xFF111114; MUTED = 0xFF6B6B76; BORDER = 0xFFE6E6EB; BORDER_LIGHT = 0xFFEFEFF2;
             PRIMARY = 0xFF4F46E5; PRIMARY_LIGHT = 0xFF6366F1; PRIMARY_SOFT = 0xFFEEF0FF;
-            GLASS = 0xD9FFFFFF; GLASS_LINE = 0xF2FFFFFF;
+            GLASS = 0xC8FFFFFF; GLASS_LINE = 0xF2FFFFFF;
         } else {
             BG = 0xFF121212; SURFACE = 0xFF1E1E1E; SURFACE2 = 0xFF262626; FIELD = 0xFF262626;
             TEXT = 0xFFE6E6E6; MUTED = 0xFFABABAB; BORDER = 0xFF343434; BORDER_LIGHT = 0xFF2A2A2A;
             PRIMARY = 0xFFA5B4FC; PRIMARY_LIGHT = 0xFFA5B4FC; PRIMARY_SOFT = 0xFF2B2D42;
-            GLASS = 0xD9242428; GLASS_LINE = 0x1FFFFFFF;
+            GLASS = 0xC8242428; GLASS_LINE = 0x1FFFFFFF;
         }
         SUCCESS = 0xFF16A34A; ERRORC = 0xFFDC2626; WARN = 0xFFD97706; AI = 0xFF7C3AED;
         MICRED = 0xFFE5484D; ONPRIMARY = 0xFFF5F5F5;
@@ -61,6 +61,15 @@ public class Ui {
         g.setCornerRadius(dp(radiusDp));
         g.setColor(color);
         return g;
+    }
+    /** Rounded outline so elevation shadow + clipping follow the pill shape (no square corners). */
+    public void roundOutline(View v, float radiusDp) {
+        v.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View view, android.graphics.Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(radiusDp));
+            }
+        });
+        v.setClipToOutline(true);
     }
     public GradientDrawable roundStroke(int color, float radiusDp, int strokeColor) {
         return roundStroke(color, radiusDp, strokeColor, 1f);

@@ -65,6 +65,11 @@ public class FloatingService extends Service {
     WindowManager.LayoutParams bubbleParams, panelParams, controlParams;
     LinearLayout controlPill;
     final ArrayList<android.animation.Animator> waveAnims = new ArrayList<>();
+    final ArrayList<View> waveBars = new ArrayList<>();
+    float voiceLevel = 0f;
+    float recordPeakF = 1000f;
+    long lastRmsMs = 0;
+    Runnable floatWaveDecayRunnable, floatRecordPollRunnable;
     boolean recordingMode = false;
     Typeface fReg, fMed, fSemi, fBold;
 
@@ -308,18 +313,13 @@ public class FloatingService extends Service {
                 new int[]{0xFF4F46E5, 0xFF38BDF8});
             barBg.setCornerRadius(dp(3));
             bar.setBackground(barBg);
-            bar.setAlpha(0.55f);
+            bar.setAlpha(0.45f);
+            bar.setScaleY(0.55f); // baseline; driven by real voice level (RMS / recorder amplitude)
             LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(dp(4), dp(7 + (i % 4) * 2));
             bp.setMargins(dp(2), 0, dp(2), 0);
             bar.setLayoutParams(bp);
             wave.addView(bar);
-            android.animation.ObjectAnimator scale = android.animation.ObjectAnimator.ofFloat(bar, "scaleY", 0.6f, 1.8f, 0.6f);
-            scale.setDuration(450 + (i % 5) * 110);
-            scale.setRepeatCount(android.animation.ValueAnimator.INFINITE);
-            scale.setRepeatMode(android.animation.ValueAnimator.RESTART);
-            scale.setStartDelay(i * 35L);
-            scale.start();
-            waveAnims.add(scale);
+            waveBars.add(bar);
         }
         controlPill.addView(wave);
 
@@ -344,13 +344,73 @@ public class FloatingService extends Service {
         controlParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         controlParams.y = (int) (getResources().getDisplayMetrics().heightPixels * 0.40f);
     }
+    static float clamp01f(float v) { return v < 0f ? 0f : Math.min(1f, v); }
+    void applyFloatWaveLevel() {
+        for (int i = 0; i < waveBars.size(); i++) {
+            View bar = waveBars.get(i);
+            float factor = 0.72f + (((i * 37) % 10) / 10f) * 0.55f;
+            bar.setScaleY(0.55f + voiceLevel * factor * 2.6f);
+            bar.setAlpha(0.45f + 0.55f * voiceLevel);
+        }
+    }
+    void updateFloatWaveLevel(float target) {
+        float t = clamp01f(target);
+        float alpha = t > voiceLevel ? 0.55f : 0.28f;
+        voiceLevel += (t - voiceLevel) * alpha;
+        applyFloatWaveLevel();
+    }
+    void startFloatWaveDecay() {
+        if (floatWaveDecayRunnable != null) return;
+        floatWaveDecayRunnable = new Runnable() {
+            public void run() {
+                if (controlPill == null || !wantListening) { floatWaveDecayRunnable = null; return; }
+                if (!recordingMode && android.os.SystemClock.uptimeMillis() - lastRmsMs > 700) updateFloatWaveLevel(0f);
+                main.postDelayed(this, 90);
+            }
+        };
+        main.postDelayed(floatWaveDecayRunnable, 90);
+    }
+    void startFloatRecordPolling() {
+        stopFloatRecordPolling();
+        recordPeakF = 1000f;
+        floatRecordPollRunnable = new Runnable() {
+            public void run() {
+                if (!recordingMode || !wantListening || recorder == null) { floatRecordPollRunnable = null; return; }
+                try {
+                    int amp = recorder.getMaxAmplitude();
+                    lastRmsMs = android.os.SystemClock.uptimeMillis();
+                    if (amp < 150) {
+                        recordPeakF = Math.max(150f, recordPeakF * 0.94f);
+                        updateFloatWaveLevel(0f);
+                    } else {
+                        recordPeakF = Math.max((float) amp, recordPeakF * 0.94f);
+                        float lvl = (float) Math.pow(amp / recordPeakF, 0.6);
+                        updateFloatWaveLevel(Math.min(1f, lvl * 1.2f));
+                    }
+                } catch (Exception ignored) {}
+                main.postDelayed(this, 90);
+            }
+        };
+        main.post(floatRecordPollRunnable);
+    }
+    void stopFloatRecordPolling() {
+        if (floatRecordPollRunnable != null) { main.removeCallbacks(floatRecordPollRunnable); floatRecordPollRunnable = null; }
+    }
     void showControlPill() {
         buildControlPill();
+        voiceLevel = 0f;
+        lastRmsMs = android.os.SystemClock.uptimeMillis();
+        applyFloatWaveLevel();
+        startFloatWaveDecay();
         if (controlPill.getParent() == null) try { wm.addView(controlPill, controlParams); } catch (Exception ignored) {}
     }
     void hideControlPill() {
+        stopFloatRecordPolling();
+        if (floatWaveDecayRunnable != null) { main.removeCallbacks(floatWaveDecayRunnable); floatWaveDecayRunnable = null; }
+        voiceLevel = 0f;
         for (android.animation.Animator a : waveAnims) try { a.cancel(); } catch (Exception ignored) {}
         waveAnims.clear();
+        waveBars.clear();
         if (controlPill != null && controlPill.getParent() != null) try { wm.removeView(controlPill); } catch (Exception ignored) {}
         controlPill = null;
     }
@@ -390,6 +450,7 @@ public class FloatingService extends Service {
             recorder.setOutputFile(recorderFile.getAbsolutePath());
             recorder.prepare(); recorder.start();
             hidePanel(); showControlPill();
+            startFloatRecordPolling();
         } catch (Exception e) {
             wantListening = false; hideControlPill(); showPanel(); setStatus("রেকর্ড শুরু হয়নি"); setResultText("মাইক/রেকর্ডার চালু করা যায়নি");
             cleanupRecorder();
@@ -397,6 +458,7 @@ public class FloatingService extends Service {
     }
     void stopRecordAndProcess() {
         wantListening = false;
+        stopFloatRecordPolling();
         File file = stopRecorderFile();
         if (file == null || !file.exists() || file.length() == 0 || file.length() > 20L * 1024 * 1024) {
             hideControlPill(); showPanel(); setStatus("কিছু শোনা যায়নি"); setResultText("কিছু শোনা যায়নি"); return;
@@ -414,7 +476,7 @@ public class FloatingService extends Service {
                 main.post(() -> {
                     finalText = text; interimText = "";
                     setStatus("প্রসেস হচ্ছে..."); setResultText(text);
-                    processTranscriptFromFloating(text);
+                    processTranscriptFromFloating(text, file);
                 });
             } catch (Exception e) {
                 main.post(() -> {
@@ -514,7 +576,10 @@ public class FloatingService extends Service {
         recognizer.setRecognitionListener(new RecognitionListener() {
             public void onReadyForSpeech(Bundle p) { setStatus("শুনছি..."); }
             public void onBeginningOfSpeech() { setStatus("শুনছি..."); }
-            public void onRmsChanged(float r) {}
+            public void onRmsChanged(float r) {
+                lastRmsMs = android.os.SystemClock.uptimeMillis();
+                updateFloatWaveLevel(clamp01f((r + 2f) / 10f));
+            }
             public void onBufferReceived(byte[] b) {}
             public void onEndOfSpeech() {
                 String partial = interimText == null ? "" : interimText.trim();
@@ -640,6 +705,109 @@ public class FloatingService extends Service {
         catch (Exception e) { processFinal(); }
     }
 
+    String modeDisplayName(String mode) {
+        String fallback = mode;
+        switch (mode == null ? "" : mode) {
+            case "original": fallback = "Original"; break;
+            case "professional": fallback = "Refine"; break;
+            case "grammar": fallback = "Learner"; break;
+            case "organize": fallback = "Organize"; break;
+            case "prompt": fallback = "Prompt Maker"; break;
+            case "translate-bn": fallback = "বাংলা"; break;
+            case "translate-en": fallback = "English"; break;
+            case "casual": fallback = "Casual"; break;
+            case "shorten": fallback = "Shorten"; break;
+            case "expand": fallback = "Expand"; break;
+            case "summarize": fallback = "Summarize"; break;
+            case "translate": fallback = "Translate"; break;
+            case "custom": fallback = "Custom"; break;
+        }
+        return store == null ? fallback : store.getModeName(mode, fallback);
+    }
+
+    String resolveFloatingMode() {
+        String mode = store.lsGet("sw_floating_mode");
+        if (mode == null || mode.trim().isEmpty()) mode = store.lsGet("sw_tab_mode");
+        if (mode == null || mode.trim().isEmpty()) mode = store.getSettings().optString("defaultMode", "professional");
+        return mode.trim();
+    }
+
+    static class FloatingTransform {
+        String result;
+        boolean refined;
+        String status;
+        String hint;
+        String saveMode;
+    }
+
+    /** Runs on a background thread. Every transform request goes through Gemini.processText,
+     *  which sends GLOBAL_RULES + the selected mode prompt (system) + user text (contents). */
+    FloatingTransform runFloatingTransform(String sourceText) {
+        FloatingTransform out = new FloatingTransform();
+        out.result = sourceText;
+        out.saveMode = "live";
+        String mode = resolveFloatingMode();
+        boolean refineEnabled = !"0".equals(store.lsGet("sw_floating_refine"));
+        boolean isOriginal = "original".equals(mode);
+        if (!store.hasApiKey()) {
+            out.status = "API Key নেই";
+            out.hint = "Gemini API Key দিন, তারপর আবার চেষ্টা করুন";
+            return out;
+        }
+        if (!refineEnabled && !isOriginal) {
+            out.status = "হয়েছে (রিফাইন বন্ধ)";
+            out.hint = "Settings-এ “Gemini দিয়ে রিফাইন করুন” চালু করলে নির্বাচিত mode অনুযায়ী refine হবে";
+            return out;
+        }
+        try {
+            String target = isOriginal ? "Bangla (বাংলা)" : Store.langMeta(targetLangCode())[2];
+            out.result = Gemini.processText(store, sourceText, mode, "", target);
+            out.refined = true;
+            out.status = "হয়েছে • " + modeDisplayName(mode);
+            out.hint = "কপি করতে টেক্সটে ট্যাপ করুন";
+            out.saveMode = mode;
+        } catch (Exception e) {
+            out.result = sourceText;
+            out.refined = false;
+            out.status = "প্রসেস হয়নি";
+            out.hint = Gemini.normalizeGeminiError(e);
+        }
+        return out;
+    }
+
+    void applyFloatingTransform(FloatingTransform t, String sourceText) {
+        applyFloatingTransform(t, sourceText, null);
+    }
+
+    void applyFloatingTransform(FloatingTransform t, String sourceText, File audioFile) {
+        processing = false;
+        hideControlPill();
+        setStatus(t.status);
+        setResultText(t.result);
+        if (panelHint != null) {
+            panelHint.setText(t.hint);
+            panelHint.setVisibility(t.hint == null || t.hint.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        saveToHistory(sourceText, t.result, t.saveMode);
+        // Voice history keeps only actually recorded audio that was sent to the model
+        // (record mode, audioFile != null). Live dictation has no audio recording, so
+        // no voice-log entry is kept for it. Store retains only the newest 10.
+        if (audioFile != null) {
+            try {
+                String resultText = (t.result == null || t.result.trim().isEmpty()) ? sourceText : t.result;
+                if (resultText != null && !resultText.trim().isEmpty()) {
+                    JSONObject entry = new JSONObject();
+                    entry.put("id", "v_" + Long.toString(System.currentTimeMillis(), 36));
+                    entry.put("duration", "");
+                    entry.put("text", resultText);
+                    entry.put("mode", t.saveMode == null || t.saveMode.isEmpty() ? "live" : t.saveMode);
+                    entry.put("createdAt", System.currentTimeMillis());
+                    store.voiceLogSave(entry, audioFile);
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
     void processFinal() {
         if (processing) return;
         if (forceFinish != null) main.removeCallbacks(forceFinish);
@@ -652,34 +820,13 @@ public class FloatingService extends Service {
         processing = true;
         hideControlPill();
         showPanel();
-        setStatus("প্রসেস হচ্ছে...");
+        setStatus(modeDisplayName(resolveFloatingMode()) + " • প্রসেস হচ্ছে...");
         setResultText(transcript);
         if (panelHint != null) panelHint.setVisibility(View.GONE);
         final String text = transcript;
         bg.execute(() -> {
-            String mode = store.lsGet("sw_floating_mode");
-            if (mode == null || mode.isEmpty()) mode = store.lsGet("sw_tab_mode");
-            if (mode == null || mode.isEmpty()) mode = store.getSettings().optString("defaultMode", "professional");
-            String result = text;
-            boolean refined = false;
-            boolean refineEnabled = !"0".equals(store.lsGet("sw_floating_refine"));
-            if ((refineEnabled || "original".equals(mode)) && store.hasApiKey()) {
-                try {
-                    String targetName = Store.langMeta(targetLangCode())[2];
-                    result = Gemini.processText(store, text, mode, "", "original".equals(mode) ? "Bangla (বাংলা)" : targetName);
-                    refined = true;
-                } catch (Exception e) { result = text; }
-            }
-            final String finalResult = result;
-            final String saveMode = refined ? mode : "live";
-            main.post(() -> {
-                processing = false;
-                hideControlPill();
-                setStatus("হয়েছে");
-                setResultText(finalResult);
-                if (panelHint != null) { panelHint.setText("কপি করতে টেক্সটে ট্যাপ করুন"); panelHint.setVisibility(View.VISIBLE); }
-                saveToHistory(text, finalResult, saveMode);
-            });
+            FloatingTransform t = runFloatingTransform(text);
+            main.post(() -> applyFloatingTransform(t, text));
         });
     }
 
@@ -699,34 +846,20 @@ public class FloatingService extends Service {
     }
 
     void processTranscriptFromFloating(final String transcript) {
+        processTranscriptFromFloating(transcript, null);
+    }
+
+    void processTranscriptFromFloating(final String transcript, final File audioFile) {
         if (transcript == null || transcript.trim().isEmpty()) {
             processing = false;
             setStatus("কিছু শোনা যায়নি"); setResultText("কিছু শোনা যায়নি"); return;
         }
         processing = true;
         final String sourceText = transcript.trim();
-        setStatus("প্রসেস হচ্ছে..."); setResultText(sourceText);
+        setStatus(modeDisplayName(resolveFloatingMode()) + " • প্রসেস হচ্ছে..."); setResultText(sourceText);
         bg.execute(() -> {
-            String mode = store.lsGet("sw_floating_mode");
-            if (mode == null || mode.isEmpty()) mode = store.lsGet("sw_tab_mode");
-            if (mode == null || mode.isEmpty()) mode = store.getSettings().optString("defaultMode", "professional");
-            String result = sourceText;
-            boolean refined = false;
-            boolean refineEnabled = !"0".equals(store.lsGet("sw_floating_refine"));
-            if ((refineEnabled || "original".equals(mode)) && store.hasApiKey()) {
-                try {
-                    result = Gemini.processText(store, sourceText, mode, "", "original".equals(mode) ? "Bangla (বাংলা)" : Store.langMeta(targetLangCode())[2]);
-                    refined = true;
-                } catch (Exception ignored) { result = sourceText; }
-            }
-            final String finalResult = result;
-            final String saveMode = refined ? mode : "live";
-            main.post(() -> {
-                processing = false;
-                setStatus("হয়েছে"); setResultText(finalResult);
-                if (panelHint != null) { panelHint.setText("কপি করতে টেক্সটে ট্যাপ করুন"); panelHint.setVisibility(View.VISIBLE); }
-                saveToHistory(sourceText, finalResult, saveMode);
-            });
+            FloatingTransform t = runFloatingTransform(sourceText);
+            main.post(() -> applyFloatingTransform(t, sourceText, audioFile));
         });
     }
 

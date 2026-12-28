@@ -25,7 +25,7 @@ import java.util.concurrent.Executors;
 
 /**
  * Firebase Auth + Realtime Database REST client for the SAME project as the web app
- * (school-45db0). No Firebase SDK / google-services.json needed, so the app builds
+ * (configured via local properties). No Firebase SDK / google-services.json needed, so the app builds
  * offline in Termux with plain javac. Same users/{uid}/... paths as the web app.
  */
 public class FirebaseClient {

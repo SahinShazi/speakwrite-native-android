@@ -168,6 +168,7 @@ public class MainActivity extends Activity {
 
     // settings refs
     Spinner slot1Sp, slot2Sp, micLangSp, defaultModeSp, voiceMethodSp;
+    Spinner floatingSourceSp, floatingModeSp, floatingLangSp;
     Ui.Toggle darkSw, autoSaveSw, floatingRefineSw, floatingOriginalSw;
     TextView settingsApiKeyStatus, settingsConnStatus;
     boolean settingsSilent = false;
@@ -235,6 +236,8 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        stopRecordAmplitudePolling();
+        if (waveDecayRunnable != null) { main.removeCallbacks(waveDecayRunnable); waveDecayRunnable = null; }
         if (tts != null) { try { tts.stop(); tts.shutdown(); } catch (Exception ignored) {} }
         cleanupSpeech(true);
         stopRecorderCancel();
@@ -983,13 +986,15 @@ public class MainActivity extends Activity {
 
     // ---------- app shell ----------
     View buildApp() {
-        LinearLayout shell = new LinearLayout(this); shell.setOrientation(LinearLayout.VERTICAL);
+        // Overlay shell: content fills the whole area; header + bottom nav float transparently on top.
+        FrameLayout shell = new FrameLayout(this);
         shell.setClipChildren(true);
         // header
         LinearLayout headerBar = new LinearLayout(this); headerBar.setOrientation(LinearLayout.HORIZONTAL); headerBar.setGravity(Gravity.CENTER_VERTICAL);
-        headerBar.setBackground(ui.roundStroke(ui.GLASS, 26, ui.BORDER));
+        headerBar.setBackground(ui.roundStroke(ui.GLASS, 29, ui.BORDER)); // fully rounded pill (58dp height / 2)
         headerBar.setPadding(ui.dp(10), 0, ui.dp(10), 0);
-        headerBar.setElevation(ui.dp(4));
+        ui.roundOutline(headerBar, 29);
+        headerBar.setElevation(0); // no elevation shadow: avoids any square/rectangular halo around the pill
         modePill = buildModePill();
         LinearLayout.LayoutParams mplp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(40));
         modePill.setLayoutParams(mplp);
@@ -1031,17 +1036,17 @@ public class MainActivity extends Activity {
         avatarView = avatarImg;
         avatarBox.setOnClickListener(v -> openProfileSheet());
         headerBar.addView(avatarBox);
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hlp.setMargins(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(4));
         headerWrap = new LinearLayout(this); headerWrap.setOrientation(LinearLayout.VERTICAL);
-        headerWrap.setBackground(null); // transparent wrapper: only the rounded pill itself defines the header shape (no square corners behind it)
+        headerWrap.setBackground(null); // fully transparent outer container — only the pill has a background
+        headerWrap.setElevation(0);
+        headerWrap.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v, android.graphics.Outline o) { o.setEmpty(); }
+        });
         headerWrap.addView(headerBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(58)));
-        shell.addView(headerWrap, hlp);
 
         FrameLayout mainHost = new FrameLayout(this);
-        mainHost.setClipChildren(true); // clips ScrollViews to the area below the header / above bottom nav
-        LinearLayout.LayoutParams mhlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        shell.addView(mainHost, mhlp);
+        mainHost.setClipChildren(true); // clips ScrollViews to the full shell; pills overlay on top
+        shell.addView(mainHost, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         voiceV = buildVoice();
         toolsV = buildTools();
         historyV = buildHistory();
@@ -1049,9 +1054,14 @@ public class MainActivity extends Activity {
         mainHost.addView(voiceV); mainHost.addView(toolsV); mainHost.addView(historyV); mainHost.addView(settingsV);
 
         bottomNav = buildBottomNav();
-        LinearLayout.LayoutParams bnlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(68));
-        bnlp.setMargins(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(8));
+        FrameLayout.LayoutParams bnlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(68), Gravity.BOTTOM);
+        bnlp.setMargins(ui.dp(12), 0, ui.dp(12), ui.dp(10));
         shell.addView(bottomNav, bnlp);
+
+        // Header pill last => drawn on top; its outer container stays fully transparent.
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        hlp.setMargins(ui.dp(12), ui.dp(10), ui.dp(12), 0);
+        shell.addView(headerWrap, hlp);
         appV = shell;
         return shell;
     }
@@ -1076,8 +1086,9 @@ public class MainActivity extends Activity {
     }
     LinearLayout buildBottomNav() {
         LinearLayout nav = new LinearLayout(this); nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackground(ui.roundStroke(ui.GLASS, 28, ui.BORDER));
-        nav.setElevation(ui.dp(6));
+        nav.setBackground(ui.roundStroke(ui.GLASS, 34, ui.BORDER)); // fully rounded floating pill (68dp height / 2)
+        ui.roundOutline(nav, 34);
+        nav.setElevation(0); // no elevation shadow: avoids any square/rectangular halo around the pill
         nav.setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(6));
         String[] labels = {"Voice", "AI Tools", "History", "Settings"};
         int[] icons = {R.drawable.i_mic, R.drawable.i_sparkle, R.drawable.i_clock, R.drawable.i_sliders_v};
@@ -1110,7 +1121,7 @@ public class MainActivity extends Activity {
     View buildVoice() {
         LinearLayout col = new LinearLayout(this); col.setOrientation(LinearLayout.VERTICAL);
         col.setClipChildren(false);
-        col.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), 0);
+        col.setPadding(ui.dp(12), ui.dp(76), ui.dp(12), 0); // clear the floating header pill (58dp + margins)
         modeRow = new LinearLayout(this); modeRow.setOrientation(LinearLayout.HORIZONTAL); modeRow.setGravity(Gravity.CENTER_VERTICAL);
         uploadBtn = squareBtn(R.drawable.i_upload, ui.dark ? 0xFF93C5FD : 0xFF4F46E5);
         uploadBtn.setContentDescription("অডিও আপলোড");
@@ -1195,6 +1206,7 @@ public class MainActivity extends Activity {
         tbl.topMargin = ui.dp(6); timerBadge.setLayoutParams(tbl);
         micStage.addView(timerBadge);
         waveformBox = new LinearLayout(this); waveformBox.setOrientation(LinearLayout.HORIZONTAL); waveformBox.setGravity(Gravity.CENTER);
+        waveformBox.setClipChildren(false);
         waveformBox.setVisibility(View.GONE);
         for (int i = 0; i < 16; i++) {
             View bar = new View(this);
@@ -1202,13 +1214,13 @@ public class MainActivity extends Activity {
             barBg.setCornerRadius(ui.dp(2));
             bar.setBackground(barBg);
             bar.setAlpha(0.5f);
-            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(Math.max(1, (int) (3.5f * getResources().getDisplayMetrics().density)), ui.dp(5));
+            LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(Math.max(1, (int) (3.5f * getResources().getDisplayMetrics().density)), ui.dp(6));
             bl.setMargins(ui.dp(2), 0, ui.dp(2), 0);
             bar.setLayoutParams(bl);
             waveformBox.addView(bar);
         }
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(18));
-        wlp.topMargin = ui.dp(12); waveformBox.setLayoutParams(wlp);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(36));
+        wlp.topMargin = ui.dp(10); waveformBox.setLayoutParams(wlp);
         micStage.addView(waveformBox);
         LinearLayout.LayoutParams mslp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         col.addView(micStage, mslp);
@@ -1314,7 +1326,7 @@ public class MainActivity extends Activity {
 
         voiceBottomAction = new LinearLayout(this); voiceBottomAction.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams vbalp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        vbalp.setMargins(0, ui.dp(4), 0, ui.dp(10));
+        vbalp.setMargins(0, ui.dp(4), 0, ui.dp(86)); // clear the floating bottom pill (68dp + margins)
         voiceBottomAction.setLayoutParams(vbalp);
         LinearLayout aiBtn = new LinearLayout(this); aiBtn.setOrientation(LinearLayout.HORIZONTAL); aiBtn.setGravity(Gravity.CENTER);
         GradientDrawable aiBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xFF4F46E5, 0xFF7C3AED, 0xFF9333EA});
@@ -1421,6 +1433,7 @@ public class MainActivity extends Activity {
     };
     View buildTools() {
         LinearLayout col = vcol(16);
+        col.setPadding(ui.dp(16), ui.dp(76), ui.dp(16), ui.dp(88)); // clear floating header (top) and bottom pill (bottom)
         col.addView(ui.txt("AI টুলস", 22, ui.TEXT, ui.fBold));
         LinearLayout srcPill = new LinearLayout(this); srcPill.setOrientation(LinearLayout.HORIZONTAL); srcPill.setGravity(Gravity.CENTER_VERTICAL);
         srcPill.setBackground(ui.roundStroke(ui.PRIMARY_SOFT, 11, 0xFFBFDBFE));
@@ -1546,6 +1559,7 @@ public class MainActivity extends Activity {
     // ---------- history ----------
     View buildHistory() {
         LinearLayout col = vcol(16);
+        col.setPadding(ui.dp(16), ui.dp(76), ui.dp(16), ui.dp(88));
         LinearLayout head = new LinearLayout(this); head.setOrientation(LinearLayout.HORIZONTAL); head.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = ui.txt("হিস্টোরি", 22, ui.TEXT, ui.fBold);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1677,6 +1691,7 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
     void loadHistory() {
+        store.trimHistory(); // retention: newest 100 only, older deleted locally + Firebase
         historyItems = store.dbGetAll();
         renderHistory();
     }
@@ -1887,6 +1902,7 @@ public class MainActivity extends Activity {
     View buildSettings() {
         settingsSilent = true; // suppress initial spinner dispatch; primed by refreshSettingsUI()
         LinearLayout col = vcol(16);
+        col.setPadding(ui.dp(16), ui.dp(76), ui.dp(16), ui.dp(88));
         col.addView(ui.txt("সেটিংস", 22, ui.TEXT, ui.fBold));
         LinearLayout c1 = ui.card();
         LinearLayout.LayoutParams c1lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2017,7 +2033,7 @@ public class MainActivity extends Activity {
 
         LinearLayout fg1 = settingRow(fcard, "ভয়েস ইনপুট মাধ্যম");
         final String[] floatingSources = {"live", "record"};
-        Spinner floatingSourceSp = makeSpinner(new String[]{"সরাসরি লাইভ লেখা", "রেকর্ড করে AI মডেল"});
+        floatingSourceSp = makeSpinner(new String[]{"সরাসরি লাইভ লেখা", "রেকর্ড করে AI মডেল"});
         floatingSourceSp.setLayoutParams(spinnerLp()); fg1.addView(floatingSourceSp);
         setSpinnerValue(floatingSourceSp, floatingSources, store.lsGet("sw_floating_source") == null
             ? store.getSettings().optString("voiceMethod", "live") : store.lsGet("sw_floating_source"));
@@ -2029,7 +2045,7 @@ public class MainActivity extends Activity {
         fcard.addView(dividerWithMargin(10));
         LinearLayout fg2 = settingRow(fcard, "ফ্লোটিং AI মোড");
         final String[] floatingModes = {"original", "professional", "grammar", "organize", "prompt"};
-        Spinner floatingModeSp = makeSpinner(new String[]{modeLabel("original") + " (হুবহু)", modeLabel("professional"), modeLabel("grammar"), modeLabel("organize"), modeLabel("prompt")});
+        floatingModeSp = makeSpinner(new String[]{modeLabel("original") + " (হুবহু)", modeLabel("professional"), modeLabel("grammar"), modeLabel("organize"), modeLabel("prompt")});
         floatingModeSp.setLayoutParams(spinnerLp()); fg2.addView(floatingModeSp);
         String savedFloatingMode = store.lsGet("sw_floating_mode");
         setSpinnerValue(floatingModeSp, floatingModes,
@@ -2042,7 +2058,7 @@ public class MainActivity extends Activity {
         fcard.addView(dividerWithMargin(10));
         LinearLayout fg3 = settingRow(fcard, "ফ্লোটিং ভাষা");
         final String[] floatingLangCodes = {"auto", "slot1", "slot2"};
-        Spinner floatingLangSp = makeSpinner(new String[]{"অটোমেটিক (Active Slot)", "প্রথম ভাষা (Slot 1)", "দ্বিতীয় ভাষা (Slot 2)"});
+        floatingLangSp = makeSpinner(new String[]{"অটোমেটিক (Active Slot)", "প্রথম ভাষা (Slot 1)", "দ্বিতীয় ভাষা (Slot 2)"});
         floatingLangSp.setLayoutParams(spinnerLp()); fg3.addView(floatingLangSp);
         setSpinnerValue(floatingLangSp, floatingLangCodes,
             store.lsGet("sw_floating_lang") == null ? "auto" : store.lsGet("sw_floating_lang"));
@@ -2214,6 +2230,22 @@ public class MainActivity extends Activity {
         setSpinnerValue(voiceMethodSp, voiceMethodCodes, s.optString("voiceMethod", "live"));
         darkSw.setCheckedSilent("dark".equals(s.optString("theme")));
         autoSaveSw.setCheckedSilent(s.optBoolean("autoSave", true));
+        // Floating spinners refresh under the same silent guard so Spinner's initial dispatch
+        // can never overwrite the saved floating preset (e.g. forcing Original).
+        if (floatingSourceSp != null) {
+            String src = store.lsGet("sw_floating_source");
+            setSpinnerValue(floatingSourceSp, new String[]{"live", "record"},
+                src == null || src.isEmpty() ? s.optString("voiceMethod", "live") : src);
+        }
+        if (floatingModeSp != null) {
+            String fm = store.lsGet("sw_floating_mode");
+            setSpinnerValue(floatingModeSp, new String[]{"original", "professional", "grammar", "organize", "prompt"},
+                fm == null || fm.isEmpty() ? selectedTabMode : fm);
+        }
+        if (floatingLangSp != null) {
+            String fl = store.lsGet("sw_floating_lang");
+            setSpinnerValue(floatingLangSp, new String[]{"auto", "slot1", "slot2"}, fl == null || fl.isEmpty() ? "auto" : fl);
+        }
         settingsSilent = false;
         refreshApiStatus();
     }
@@ -2752,36 +2784,82 @@ public class MainActivity extends Activity {
             set.start();
             micAnimators.add(set);
         }
-        // mic icon beat: scale 1 -> 1.18 -> 1 in .8s
-        ObjectAnimator bx = ObjectAnimator.ofFloat(micBtn, "scaleX", 1f, 1.18f, 1f);
-        ObjectAnimator by = ObjectAnimator.ofFloat(micBtn, "scaleY", 1f, 1.18f, 1f);
-        bx.setDuration(800); by.setDuration(800);
-        bx.setRepeatCount(ValueAnimator.INFINITE); by.setRepeatCount(ValueAnimator.INFINITE);
-        bx.setRepeatMode(ValueAnimator.RESTART); by.setRepeatMode(ValueAnimator.RESTART);
-        AnimatorSet beat = new AnimatorSet(); beat.playTogether(bx, by); beat.start();
-        micAnimators.add(beat);
+        // Mic scale is now driven by real voice level (see updateWaveVoiceLevel), not a fixed beat loop.
+    }
+    float voiceLevel = 0f;
+    float recordPeak = 1000f;
+    long lastRmsMs = 0;
+    Runnable waveDecayRunnable, recordLevelRunnable;
+    static float clamp01(float v) { return v < 0f ? 0f : Math.min(1f, v); }
+    void applyWaveLevel() {
+        if (waveformBox != null) {
+            for (int i = 0; i < waveformBox.getChildCount(); i++) {
+                View bar = waveformBox.getChildAt(i);
+                float factor = 0.6f + (((i * 37) % 10) / 10f) * 0.85f;
+                bar.setScaleY(0.35f + voiceLevel * factor * 5.2f);
+                bar.setAlpha(0.4f + 0.6f * voiceLevel);
+            }
+        }
+        if (micBtn != null && speechState == ST_LISTENING) {
+            float ms = 1f + 0.22f * voiceLevel;
+            micBtn.setScaleX(ms); micBtn.setScaleY(ms);
+        }
+    }
+    void updateWaveVoiceLevel(float target) {
+        float t = clamp01(target);
+        float alpha = t > voiceLevel ? 0.7f : 0.3f; // faster attack so peaks show, gentle release
+        voiceLevel += (t - voiceLevel) * alpha;
+        applyWaveLevel();
     }
     void startWaveAnimation() {
-        if (waveAnim != null && waveAnim.isRunning()) return;
-        AnimatorSet set = new AnimatorSet();
-        for (int i = 0; i < waveformBox.getChildCount(); i++) {
-            View bar = waveformBox.getChildAt(i);
-            int n = i + 1, dur = 850;
-            if (n % 2 == 0) dur = 650;
-            if (n % 3 == 0) dur = 1050;
-            if (n % 4 == 0) dur = 750;
-            if (n % 5 == 0) dur = 950;
-            ObjectAnimator a = ObjectAnimator.ofFloat(bar, "scaleY", 1f, 3.6f, 1f);
-            ObjectAnimator al = ObjectAnimator.ofFloat(bar, "alpha", 0.5f, 1f, 0.5f);
-            a.setDuration(dur); al.setDuration(dur);
-            a.setRepeatCount(ValueAnimator.INFINITE); al.setRepeatCount(ValueAnimator.INFINITE);
-            a.setRepeatMode(ValueAnimator.RESTART); al.setRepeatMode(ValueAnimator.RESTART);
-            set.playTogether(a, al);
+        voiceLevel = 0f;
+        lastRmsMs = android.os.SystemClock.uptimeMillis();
+        applyWaveLevel();
+        if (waveDecayRunnable == null) {
+            waveDecayRunnable = new Runnable() {
+                public void run() {
+                    // No RMS for a while (silence, or a service that stopped reporting) -> settle to still.
+                    if (speechState == ST_LISTENING && !cloudOn
+                            && android.os.SystemClock.uptimeMillis() - lastRmsMs > 700) updateWaveVoiceLevel(0f);
+                    if (speechState == ST_LISTENING || cloudOn) main.postDelayed(this, 90);
+                    else waveDecayRunnable = null;
+                }
+            };
+            main.postDelayed(waveDecayRunnable, 90);
         }
-        waveAnim = set; set.start();
+    }
+    void startRecordAmplitudePolling() {
+        stopRecordAmplitudePolling();
+        recordPeak = 1000f;
+        recordLevelRunnable = new Runnable() {
+            public void run() {
+                if (!cloudOn || recorder == null) { recordLevelRunnable = null; return; }
+                try {
+                    int amp = recorder.getMaxAmplitude();
+                    lastRmsMs = android.os.SystemClock.uptimeMillis();
+                    if (amp < 150) {
+                        recordPeak = Math.max(150f, recordPeak * 0.94f);
+                        updateWaveVoiceLevel(0f);
+                    } else {
+                        // AGC: normalize against the decaying recent peak so even quiet speech
+                        // produces a clearly visible waveform excursion, like live RMS does.
+                        recordPeak = Math.max((float) amp, recordPeak * 0.94f);
+                        float lvl = (float) Math.pow(amp / recordPeak, 0.6);
+                        updateWaveVoiceLevel(Math.min(1f, lvl * 1.2f));
+                    }
+                } catch (Exception ignored) {}
+                main.postDelayed(this, 90);
+            }
+        };
+        main.post(recordLevelRunnable);
+    }
+    void stopRecordAmplitudePolling() {
+        if (recordLevelRunnable != null) { main.removeCallbacks(recordLevelRunnable); recordLevelRunnable = null; }
     }
     void stopMicAnimations() {
         haloRunning = false;
+        if (waveDecayRunnable != null) { main.removeCallbacks(waveDecayRunnable); waveDecayRunnable = null; }
+        voiceLevel = 0f;
         for (Animator a : micAnimators) { try { a.cancel(); } catch (Exception ignored) {} }
         micAnimators.clear();
         if (waveAnim != null) { try { waveAnim.cancel(); } catch (Exception ignored) {} waveAnim = null; }
@@ -2825,7 +2903,10 @@ public class MainActivity extends Activity {
         recognizer.setRecognitionListener(new RecognitionListener() {
             public void onReadyForSpeech(Bundle p) { setMicUI("listening", null); }
             public void onBeginningOfSpeech() { setMicUI("listening", null); }
-            public void onRmsChanged(float r) {}
+            public void onRmsChanged(float r) {
+                lastRmsMs = android.os.SystemClock.uptimeMillis();
+                updateWaveVoiceLevel(clamp01((r + 1f) / 6f)); // more sensitive: normal speech peaks reach full height
+            }
             public void onBufferReceived(byte[] b) {}
             public void onEndOfSpeech() {}
             public void onError(int code) { handleSpeechError(code); }
@@ -3013,7 +3094,9 @@ public class MainActivity extends Activity {
         saveDraft();
         setMicUI("idle", null);
         cleanupSpeech(false);
-        // mobile live: no simultaneous recorder -> voiceLogSave() in web returns early without audio (matches)
+        // Live dictation receives text only from SpeechRecognizer — no audio is recorded,
+        // so no voice-log entry is kept for it. Only actually recorded audio (record/upload
+        // paths, which are sent to the model) is saved in Recent Voice.
         if (!pendingAutoAI || fin.isEmpty()) { pendingAutoAI = false; return; }
         pendingAutoAI = false;
         String targetCode = getActiveTargetLangCode();
@@ -3092,9 +3175,11 @@ public class MainActivity extends Activity {
             setMicUI("listening", null);
             if (micHint != null) micHint.setText("বলুন, শেষ হলে আবার ট্যাপ করুন");
             startTimer(true);
+            startRecordAmplitudePolling();
             return;
         }
         cloudOn = false;
+        stopRecordAmplitudePolling();
         File file = stopRecorderFile();
         setMicUI("idle", null);
         if (file == null || !file.exists() || file.length() == 0) return;
@@ -3126,8 +3211,8 @@ public class MainActivity extends Activity {
                         store.voiceLogSave(entry, file);
                         main.post(() -> {
                             refreshVoiceLogBadge();
-                            if ("ai".equals(captureMode) && !"original".equals(tm)) {
-                                handleVoiceAI(tm, "", Store.langMeta(getActiveTargetLangCode())[2], out -> {
+                            if ("ai".equals(captureMode)) {
+                                handleVoiceAI(tm, "", "original".equals(tm) ? "Bangla (বাংলা)" : Store.langMeta(getActiveTargetLangCode())[2], out -> {
                                     if (out != null && !out.isEmpty()) store.voiceLogUpdateText(vlogId, out, tm);
                                 });
                             }
